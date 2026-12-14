@@ -152,9 +152,13 @@ if [ "${DATE_COUNT}" -gt 0 ]; then
   echo "Keeping ${KEEP_COUNT} date tag version(s)"
   echo "Will delete ${DATE_DELETE_COUNT} old date tag version(s)"
   
+  # Loop bodies use if/fi, not `[ ... ] && cmd`: under set -e a false test as
+  # the last command makes the piped while loop exit 1 and aborts the script.
   if [ "${DATE_DELETE_COUNT}" -gt 0 ]; then
     echo "${DELETE_IDS}" | while IFS= read -r version_id; do
-      [ -n "${version_id}" ] && [ "${version_id}" != "null" ] && delete_version "${version_id}" "date-tagged"
+      if [ -n "${version_id}" ] && [ "${version_id}" != "null" ]; then
+        delete_version "${version_id}" "date-tagged"
+      fi
     done
   fi
 fi
@@ -163,7 +167,9 @@ if [ "${BUILDCACHE_COUNT}" -gt 0 ]; then
   BUILDCACHE_DELETE_COUNT="${BUILDCACHE_COUNT}"
   echo "Deleting ${BUILDCACHE_DELETE_COUNT} buildcache tag version(s)"
   echo "${BUILDCACHE_VERSION_IDS}" | while IFS= read -r version_id; do
-    [ -n "${version_id}" ] && [ "${version_id}" != "null" ] && delete_version "${version_id}" "buildcache"
+    if [ -n "${version_id}" ] && [ "${version_id}" != "null" ]; then
+      delete_version "${version_id}" "buildcache"
+    fi
   done
 fi
 
@@ -214,11 +220,15 @@ if [ "${UNTAGGED_COUNT}" -gt 0 ]; then
 
   echo "Keeping ${UNTAGGED_KEEP_COUNT} referenced untagged version(s)"
   printf '%s\n' "${UNTAGGED_KEEP}" | while IFS=' ' read -r version_id version_name; do
-    [ -n "${version_id}" ] && echo "  keep: ${version_name} (ID: ${version_id})"
+    if [ -n "${version_id}" ]; then
+      echo "  keep: ${version_name} (ID: ${version_id})"
+    fi
   done
   echo "Deleting ${UNTAGGED_DELETE_COUNT} unreferenced untagged version(s)"
   printf '%s\n' "${UNTAGGED_DELETE}" | while IFS=' ' read -r version_id version_name; do
-    [ -n "${version_id}" ] && delete_version "${version_id}" "untagged ${version_name}"
+    if [ -n "${version_id}" ]; then
+      delete_version "${version_id}" "untagged ${version_name}"
+    fi
   done
 fi
 
