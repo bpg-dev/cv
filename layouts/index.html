@@ -1,4 +1,4 @@
-{{ $data := .Site.Data.data }}
+{{ $data := hugo.Data.data }}
 <!DOCTYPE html>
 <html lang='{{ $data.meta.language | default "en" }}' dir='{{ $data.meta.direction | default "ltr" }}'>
   <head>
