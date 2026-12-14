@@ -75,7 +75,7 @@ Each section has `show: true/false` and `order: N` to control visibility and dis
 Hugo uses Go templates. Common patterns in this project:
 
 ```go
-{{ .Site.Data.data.basic.name }}     // Access data.yaml values
+{{ hugo.Data.data.basic.name }}      // Access data.yaml values
 {{ range .items }}...{{ end }}       // Loop over arrays
 {{ with .link }}<a href="{{ . }}">{{ end }}  // Conditional wrapper
 {{ .description | markdownify }}     // Render markdown in YAML

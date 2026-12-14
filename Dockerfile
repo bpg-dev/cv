@@ -20,7 +20,7 @@ FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25d
 
 # Chromium for PDF rendering, Python for font subsetting, libwebp for image conversion
 RUN apk add --no-cache chromium busybox-extras py3-pip libwebp-tools && \
-	pip install --break-system-packages --quiet fonttools brotli
+	pip install --break-system-packages --root-user-action=ignore --quiet fonttools brotli
 
 WORKDIR /src
 

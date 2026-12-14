@@ -1,7 +1,11 @@
 title: Online Resume
 baseURL: ""
-languageCode: en
+locale: en
 defaultContentLanguage: en
+# Single page site: no tags/categories pages
+disableKinds:
+  - taxonomy
+  - term
 
 # Privacy
 params:
