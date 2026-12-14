@@ -66,13 +66,9 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: |
-            type=gha
-            type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache
-          # PRs only write their own GHA cache scope, never the shared registry cache
-          cache-to: |
-            type=gha,mode=max
-            ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}:buildcache,mode=max', env.REGISTRY, env.IMAGE_NAME) || '' }}
+          # No layer cache: a cold build takes ~15s, the only slow step
+          # (apk add chromium, ~11s) restores from cache no faster, and a
+          # mode=max export of that layer took up to ~2 min
           platforms: linux/amd64
           # Push a plain image manifest: no attestation index with untagged
           # children that GHCR stores as separate package versions
