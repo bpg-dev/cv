@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - main
+  # Build (without pushing) every PR into main, so a broken image is caught
+  # before merge
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 env:
@@ -12,7 +17,8 @@ env:
 
 concurrency:
   group: docker-build-${{ github.ref }}
-  cancel-in-progress: false
+  # A newer push to a PR supersedes its running build; main builds always finish
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-push:
@@ -33,6 +39,7 @@ jobs:
             image=moby/buildkit:latest
 
       - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -56,15 +63,16 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: |
             type=gha
             type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache
+          # PRs only write their own GHA cache scope, never the shared registry cache
           cache-to: |
             type=gha,mode=max
-            type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache,mode=max
+            ${{ github.event_name != 'pull_request' && format('type=registry,ref={0}/{1}:buildcache,mode=max', env.REGISTRY, env.IMAGE_NAME) || '' }}
           platforms: linux/amd64
           # Push a plain image manifest: no attestation index with untagged
           # children that GHCR stores as separate package versions
