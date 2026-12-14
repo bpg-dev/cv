@@ -4,7 +4,8 @@ set -e
 # Cleanup script for GHCR images
 # Keeps: latest tag, last 10 date-tagged images, and every untagged version
 #        referenced (via an OCI index / manifest list) by a kept tagged version
-# Removes: old date tags, buildcache tags, unreferenced untagged versions
+# Removes: old date tags, unreferenced untagged versions
+# Any other tag (e.g. a registry build cache) is left alone
 #
 # On GHCR a tag usually points at an image index whose per-platform image
 # manifests and attestation manifests are stored as separate *untagged*
@@ -23,10 +24,12 @@ PACKAGE_TYPE="container"
 DRY_RUN="${DRY_RUN:-0}"
 ERROR_FILE="${TMPDIR:-/tmp}/ghcr_error_$$.txt"
 REFERENCED_FILE="${TMPDIR:-/tmp}/ghcr_referenced_$$.txt"
+# Delete loops run in pipeline subshells, so failures are counted in a file
+FAILED_FILE="${TMPDIR:-/tmp}/ghcr_failed_$$.txt"
 MANIFEST_ACCEPT="application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json"
 
 cleanup() {
-  rm -f "${ERROR_FILE}" "${REFERENCED_FILE}"
+  rm -f "${ERROR_FILE}" "${REFERENCED_FILE}" "${FAILED_FILE}"
 }
 trap cleanup EXIT
 
@@ -75,7 +78,10 @@ delete_version() {
     echo "[DRY RUN] Would delete version: ${version_name} (ID: ${version_id})"
   else
     echo "Deleting version: ${version_name} (ID: ${version_id})"
-    gh api -X DELETE "/user/packages/${PACKAGE_TYPE}/${PACKAGE_NAME}/versions/${version_id}" --jq . || true
+    if ! gh api -X DELETE "/user/packages/${PACKAGE_TYPE}/${PACKAGE_NAME}/versions/${version_id}" --silent; then
+      echo "Error: failed to delete version ${version_name} (ID: ${version_id})"
+      echo "${version_id}" >> "${FAILED_FILE}"
+    fi
   fi
 }
 
@@ -105,29 +111,26 @@ if [ "${API_EXIT_CODE:-0}" -ne 0 ] || [ -z "${VERSIONS_JSON}" ]; then
 fi
 
 echo "Processing versions..."
+: > "${FAILED_FILE}"
 
 VERSIONS_ARRAY=$(echo "${VERSIONS_JSON}" | jq -s '.' || echo "[]")
 LATEST_VERSION_IDS=$(echo "${VERSIONS_ARRAY}" | jq -r '.[] | select(any(.tags[]?; . == "latest")) | .id')
 # Match date tags: YYYYMMDD or YYYYMMDD-SHA (e.g., "20251124" or "20251124-8363a38")
 # Exclude versions that also have "latest" tag
 DATE_VERSIONS=$(echo "${VERSIONS_ARRAY}" | jq -r '.[] | select(any(.tags[]?; test("^[0-9]{8}(-[a-f0-9]+)?$"))) | select(all(.tags[]?; . != "latest")) | {id: .id, created_at: .created_at, timestamp: (.created_at | fromdateiso8601)}' || echo "")
-BUILDCACHE_VERSION_IDS=$(echo "${VERSIONS_ARRAY}" | jq -r '.[] | select(any(.tags[]?; . == "buildcache")) | .id')
 UNTAGGED_VERSIONS=$(echo "${VERSIONS_ARRAY}" | jq -c '[.[] | select((.tags // []) | length == 0) | {id, name}]')
 UNTAGGED_VERSION_IDS=$(echo "${UNTAGGED_VERSIONS}" | jq -r '.[].id')
 
 LATEST_COUNT=$(echo "${LATEST_VERSION_IDS}" | grep -c . || true)
 DATE_COUNT=$(echo "${DATE_VERSIONS}" | jq -s 'length' || echo "0")
-BUILDCACHE_COUNT=$(echo "${BUILDCACHE_VERSION_IDS}" | grep -c . || true)
 UNTAGGED_COUNT=$(echo "${UNTAGGED_VERSION_IDS}" | grep -c . || true)
 
 echo "Found versions:"
 echo "  - latest: ${LATEST_COUNT}"
 echo "  - date tags: ${DATE_COUNT}"
-echo "  - buildcache: ${BUILDCACHE_COUNT}"
 echo "  - untagged: ${UNTAGGED_COUNT}"
 
 DATE_DELETE_COUNT=0
-BUILDCACHE_DELETE_COUNT=0
 UNTAGGED_DELETE_COUNT=0
 UNTAGGED_KEEP_COUNT=0
 DELETE_IDS=""
@@ -163,20 +166,10 @@ if [ "${DATE_COUNT}" -gt 0 ]; then
   fi
 fi
 
-if [ "${BUILDCACHE_COUNT}" -gt 0 ]; then
-  BUILDCACHE_DELETE_COUNT="${BUILDCACHE_COUNT}"
-  echo "Deleting ${BUILDCACHE_DELETE_COUNT} buildcache tag version(s)"
-  echo "${BUILDCACHE_VERSION_IDS}" | while IFS= read -r version_id; do
-    if [ -n "${version_id}" ] && [ "${version_id}" != "null" ]; then
-      delete_version "${version_id}" "buildcache"
-    fi
-  done
-fi
-
 if [ "${UNTAGGED_COUNT}" -gt 0 ]; then
   # Every tagged version that survives this run (latest, kept date tags, any
-  # other non-buildcache tag) protects the manifests it references.
-  DELETED_IDS_JSON=$(printf '%s\n' "${DELETE_IDS}" "${BUILDCACHE_VERSION_IDS}" | jq -R 'select(length > 0) | tonumber' | jq -s '.')
+  # other tag) protects the manifests it references.
+  DELETED_IDS_JSON=$(printf '%s\n' "${DELETE_IDS}" | jq -R 'select(length > 0) | tonumber' | jq -s '.')
   KEPT_DIGESTS=$(echo "${VERSIONS_ARRAY}" | jq -r --argjson del "${DELETED_IDS_JSON}" \
     '.[] | select((.tags // []) | length > 0) | select(.id as $id | $del | index($id) | not) | .name')
 
@@ -232,7 +225,8 @@ if [ "${UNTAGGED_COUNT}" -gt 0 ]; then
   done
 fi
 
-TOTAL_DELETE_COUNT=$((DATE_DELETE_COUNT + BUILDCACHE_DELETE_COUNT + UNTAGGED_DELETE_COUNT))
+TOTAL_DELETE_COUNT=$((DATE_DELETE_COUNT + UNTAGGED_DELETE_COUNT))
+FAILED_COUNT=$(grep -c . "${FAILED_FILE}" || true)
 
 echo ""
 echo "=== Cleanup Summary ==="
@@ -243,11 +237,15 @@ echo "  - referenced untagged: ${UNTAGGED_KEEP_COUNT}"
 echo ""
 echo "Versions to delete:"
 echo "  - date tags: ${DATE_DELETE_COUNT}"
-echo "  - buildcache: ${BUILDCACHE_DELETE_COUNT}"
 echo "  - untagged (unreferenced): ${UNTAGGED_DELETE_COUNT}"
 echo "  - Total: ${TOTAL_DELETE_COUNT}"
+echo "  - Failed: ${FAILED_COUNT}"
 echo ""
-echo "Cleanup complete"
+if [ "${FAILED_COUNT}" -gt 0 ]; then
+  echo "Cleanup finished with ${FAILED_COUNT} failed deletion(s)"
+else
+  echo "Cleanup complete"
+fi
 
 # Write summary to GitHub Actions step summary if available
 if [ -n "${GITHUB_STEP_SUMMARY}" ]; then
@@ -261,14 +259,20 @@ if [ -n "${GITHUB_STEP_SUMMARY}" ]; then
     echo ""
     echo "### Versions to Delete"
     echo "- **Date tags**: ${DATE_DELETE_COUNT}"
-    echo "- **Buildcache**: ${BUILDCACHE_DELETE_COUNT}"
     echo "- **Untagged**: ${UNTAGGED_DELETE_COUNT}"
     echo "- **Total**: **${TOTAL_DELETE_COUNT}**"
+    echo "- **Failed**: ${FAILED_COUNT}"
     echo ""
     if [ "${DRY_RUN}" = "1" ]; then
       echo "> ⚠️ **Dry-run mode**: No versions were actually deleted"
+    elif [ "${FAILED_COUNT}" -gt 0 ]; then
+      echo "> ❌ **${FAILED_COUNT} deletion(s) failed**: see the job log"
     else
       echo "> ✅ Cleanup completed successfully"
     fi
   } >> "${GITHUB_STEP_SUMMARY}"
+fi
+
+if [ "${FAILED_COUNT}" -gt 0 ]; then
+  exit 1
 fi
